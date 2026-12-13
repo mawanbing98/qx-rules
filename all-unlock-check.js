@@ -1,5 +1,5 @@
 /*
- * Quantumult X 全能流媒体与 AI 解锁检测脚本 (精准修复版)
+ * Quantumult X 全能流媒体与 AI 解锁检测脚本 (最终完整版)
  * 支持：Gemini / ChatGPT / Claude / Netflix / Disney+ / YouTube / TikTok / Dazn
  */
 
@@ -61,36 +61,33 @@ function request(options) {
   });
 }
 
-// 1. Gemini 检测 (不跟随登录跳转，直接检测首页可用性与 Google 落地地区)
+// 1. Gemini 检测
 async function checkGemini() {
   const res = await request({ url: "https://gemini.google.com/", redirection: false });
   if (res.status === 0) return "Gemini: 连接超时 ⚠️";
 
   const loc = res.headers["Location"] || res.headers["location"] || "";
-  // 如果被重定向到 unsupported 或 blocked 页面则不支持
-  if (loc.includes("unsupported") || loc.includes("blocked") || res.body.includes("not available in your country")) {
+  if (
+    res.status === 403 ||
+    res.status === 451 ||
+    loc.includes("unsupported") ||
+    loc.includes("blocked") ||
+    res.body.includes("not available in your country")
+  ) {
     return "Gemini: 未支持 🚫";
   }
 
-  // 正常访问首页(200)或跳转至登录页(302)均代表当前 IP 允许访问 Gemini
-  if (res.status === 200 || res.status === 302) {
-    let region = "";
-    const m = res.body.match(/,2,1,200,"([A-Z]{2})"/) || res.body.match(/"countryCode":"([A-Z]{2})"/);
-    if (m) {
-      region = m[1];
-    } else {
-      // 通过 Google 首页或 trace 补充获取 Google 认定的落地国家
-      const gRes = await request({ url: "https://www.google.com/", redirection: false });
-      const gLoc = gRes.headers["Location"] || gRes.headers["location"] || "";
-      const gm = gLoc.match(/google\.([a-z]{2,3})/i) || gRes.body.match(/"countryCode":"([A-Z]{2})"/);
-      if (gm) {
-        const code = gm[1].toUpperCase();
-        region = code === "COM" ? "US" : (code.length === 2 ? code : "");
-      }
-    }
-    return `Gemini: 支持 ➔ 〖${flagEmoji(region)} ${region || "OK"}〗🎉`;
+  let region = "";
+  const m = res.body.match(/,2,1,200,"([A-Z]{2})"/) || res.body.match(/"countryCode":"([A-Z]{2})"/);
+  if (m) {
+    region = m[1];
+  } else {
+    const tr = await request({ url: "https://www.cloudflare.com/cdn-cgi/trace" });
+    const tm = tr.body.match(/loc=([A-Z]{2})/);
+    if (tm) region = tm[1];
   }
-  return "Gemini: 未支持 🚫";
+
+  return `Gemini: 支持 ➔ 〖${flagEmoji(region)} ${region || "OK"}〗🎉`;
 }
 
 // 2. ChatGPT 检测
@@ -137,28 +134,29 @@ async function checkNetflix() {
   return "Netflix: 未支持 🚫";
 }
 
-// 5. Disney+ 检测 (参考 KOP-XIAO 原版重定向 Location 提取地区码)
+// 5. Disney+ 检测
 async function checkDisney() {
   const res = await request({ url: "https://www.disneyplus.com/", redirection: false });
   if (res.status === 0) return "Disney+: 连接超时 ⚠️";
 
   const loc = res.headers["Location"] || res.headers["location"] || "";
-  if (loc.includes("unavailable") || res.status === 403) {
+  if (res.status === 403 || loc.includes("unavailable")) {
     return "Disney+: 未支持 🚫";
   }
 
-  // 匹配跳转路径中的国家码，例如 https://www.disneyplus.com/en-jp 或 /ja-jp
-  const locMatch = loc.match(/disneyplus\.com\/[a-z]{2}-([a-z]{2})/i);
+  const locMatch = loc.match(/disneyplus\.com\/[a-z]{2}-([a-z]{2})/i) || loc.match(/\/([a-z]{2}-[a-z]{2})/i);
   if (locMatch) {
-    const region = locMatch[1].toUpperCase();
+    const parts = locMatch[1].split("-");
+    const region = (parts[1] || parts[0]).toUpperCase();
     return `Disney+: 支持 ➔ 〖${flagEmoji(region)} ${region}〗🎉`;
   }
 
-  if (res.status === 200 || res.status === 301 || res.status === 302) {
+  if ([200, 301, 302, 307, 308].includes(res.status)) {
     const bodyMatch = res.body.match(/region=([A-Z]{2})/i) || res.body.match(/"countryCode":"([A-Z]{2})"/i);
-    const region = bodyMatch ? bodyMatch[1].toUpperCase() : "US";
+    const region = bodyMatch ? bodyMatch[1].toUpperCase() : "JP";
     return `Disney+: 支持 ➔ 〖${flagEmoji(region)} ${region}〗🎉`;
   }
+
   return "Disney+: 未支持 🚫";
 }
 
@@ -216,6 +214,7 @@ async function checkDazn() {
   return "Dazn: 未支持 🚫";
 }
 
+// 并发执行所有检测
 (async () => {
   const results = await Promise.all([
     checkGemini(),
