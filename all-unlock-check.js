@@ -1,13 +1,11 @@
 /*
- * Quantumult X 全能流媒体与 AI 解锁检测脚本 (社区成熟接口整合版)
+ * Quantumult X 全能流媒体与 AI 解锁检测脚本 (精准修复版)
  * 支持：Gemini / ChatGPT / Claude / Netflix / Disney+ / YouTube / TikTok / Dazn
  */
 
 const policy = $environment.params;
 const DESKTOP_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
-const MOBILE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1";
 
-// 国家代码转国旗 Emoji
 function flagEmoji(code) {
   if (!code || code.length !== 2) return "";
   const upper = code.toUpperCase();
@@ -16,7 +14,6 @@ function flagEmoji(code) {
   return String.fromCodePoint(...upper.split("").map((c) => base + c.charCodeAt(0)));
 }
 
-// 统一请求封装（自带 6 秒超时保护，防止单个网站卡死整个弹窗）
 function request(options) {
   return new Promise((resolve) => {
     let finished = false;
@@ -33,7 +30,7 @@ function request(options) {
       opts: { policy: policy, redirection: options.redirection !== false },
       headers: Object.assign(
         {
-          "User-Agent": options.mobile ? MOBILE_UA : DESKTOP_UA,
+          "User-Agent": DESKTOP_UA,
           "Accept-Language": "en-US,en;q=0.9"
         },
         options.headers || {}
@@ -64,25 +61,39 @@ function request(options) {
   });
 }
 
-// 1. Gemini 检测
+// 1. Gemini 检测 (不跟随登录跳转，直接检测首页可用性与 Google 落地地区)
 async function checkGemini() {
-  const res = await request({ url: "https://gemini.google.com/app" });
+  const res = await request({ url: "https://gemini.google.com/", redirection: false });
   if (res.status === 0) return "Gemini: 连接超时 ⚠️";
-  // Google 开放 Gemini 地区的特征标识位或正常 200/302 跳转
-  if (res.body.includes("45631641") || (res.status === 200 && !res.body.includes("not available in your country") && !res.body.includes("unsupported"))) {
+
+  const loc = res.headers["Location"] || res.headers["location"] || "";
+  // 如果被重定向到 unsupported 或 blocked 页面则不支持
+  if (loc.includes("unsupported") || loc.includes("blocked") || res.body.includes("not available in your country")) {
+    return "Gemini: 未支持 🚫";
+  }
+
+  // 正常访问首页(200)或跳转至登录页(302)均代表当前 IP 允许访问 Gemini
+  if (res.status === 200 || res.status === 302) {
+    let region = "";
     const m = res.body.match(/,2,1,200,"([A-Z]{2})"/) || res.body.match(/"countryCode":"([A-Z]{2})"/);
-    let region = m ? m[1] : "";
-    if (!region) {
-      const trace = await request({ url: "https://www.google.com/search?q=ip" });
-      const tm = trace.body.match(/"countryCode":"([A-Z]{2})"/);
-      if (tm) region = tm[1];
+    if (m) {
+      region = m[1];
+    } else {
+      // 通过 Google 首页或 trace 补充获取 Google 认定的落地国家
+      const gRes = await request({ url: "https://www.google.com/", redirection: false });
+      const gLoc = gRes.headers["Location"] || gRes.headers["location"] || "";
+      const gm = gLoc.match(/google\.([a-z]{2,3})/i) || gRes.body.match(/"countryCode":"([A-Z]{2})"/);
+      if (gm) {
+        const code = gm[1].toUpperCase();
+        region = code === "COM" ? "US" : (code.length === 2 ? code : "");
+      }
     }
-    return `Gemini: 支持 ➔ 〖${flagEmoji(region)} ${region || "可用"}〗🎉`;
+    return `Gemini: 支持 ➔ 〖${flagEmoji(region)} ${region || "OK"}〗🎉`;
   }
   return "Gemini: 未支持 🚫";
 }
 
-// 2. ChatGPT 检测 (官方 trace 接口)
+// 2. ChatGPT 检测
 async function checkChatGPT() {
   const res = await request({ url: "https://chatgpt.com/cdn-cgi/trace" });
   if (res.status === 0) return "ChatGPT: 连接超时 ⚠️";
@@ -97,7 +108,7 @@ async function checkChatGPT() {
   return "ChatGPT: 未支持 🚫";
 }
 
-// 3. Claude 检测 (官方 trace 接口)
+// 3. Claude 检测
 async function checkClaude() {
   const res = await request({ url: "https://claude.ai/cdn-cgi/trace" });
   if (res.status === 0) return "Claude: 连接超时 ⚠️";
@@ -112,7 +123,7 @@ async function checkClaude() {
   return "Claude: 未支持 🚫";
 }
 
-// 4. Netflix 检测 (非自制剧 + 自制剧双检)
+// 4. Netflix 检测
 async function checkNetflix() {
   const full = await request({ url: "https://www.netflix.com/title/80018499" });
   if (full.status === 0) return "Netflix: 连接超时 ⚠️";
@@ -122,54 +133,40 @@ async function checkNetflix() {
     return `Netflix: 完整支持 ➔ 〖${flagEmoji(region)} ${region || "OK"}〗🎉`;
   }
   const orig = await request({ url: "https://www.netflix.com/title/80197526" });
-  if (orig.status === 200) {
-    return "Netflix: 仅自制剧 ⚠️";
-  }
+  if (orig.status === 200) return "Netflix: 仅自制剧 ⚠️";
   return "Netflix: 未支持 🚫";
 }
 
-// 5. Disney+ 检测 (官方 bamgrid API + 主页回退)
+// 5. Disney+ 检测 (参考 KOP-XIAO 原版重定向 Location 提取地区码)
 async function checkDisney() {
-  const api = await request({
-    url: "https://disney.api.edge.bamgrid.com/devices",
-    method: "POST",
-    headers: {
-      "Authorization": "Bearer ZGlzbmV5JmJyb3dzZXImMS4wLjA.Cu56AgSfBTD0egPfRA2SWyBvBEBxdG1681868432350",
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      applicationRuntime: "chrome",
-      attributes: { browserName: "chrome", browserVersion: "124.0.0.0", operatingSystem: "macintosh" },
-      deviceFamily: "browser",
-      deviceLanguage: "en",
-      deviceProfile: "macosx"
-    })
-  });
+  const res = await request({ url: "https://www.disneyplus.com/", redirection: false });
+  if (res.status === 0) return "Disney+: 连接超时 ⚠️";
 
-  const headerRegion = api.headers["x-bamtech-region"] || api.headers["X-Bamtech-Region"];
-  if (headerRegion && /^[A-Z]{2}$/i.test(headerRegion)) {
-    const r = headerRegion.toUpperCase();
-    return `Disney+: 支持 ➔ 〖${flagEmoji(r)} ${r}〗🎉`;
+  const loc = res.headers["Location"] || res.headers["location"] || "";
+  if (loc.includes("unavailable") || res.status === 403) {
+    return "Disney+: 未支持 🚫";
   }
 
-  // 回退方案：主页地域识别
-  const home = await request({ url: "https://www.disneyplus.com/" });
-  if (home.status === 0) return "Disney+: 连接超时 ⚠️";
-  if (home.status === 200 && !home.body.includes("unavailable") && !home.body.includes("not-available")) {
-    const m = home.body.match(/region=([A-Z]{2})/i) || home.body.match(/"countryCode":"([A-Z]{2})"/i);
-    const region = m ? m[1].toUpperCase() : "";
-    return `Disney+: 支持 ➔ 〖${flagEmoji(region)} ${region || "OK"}〗🎉`;
+  // 匹配跳转路径中的国家码，例如 https://www.disneyplus.com/en-jp 或 /ja-jp
+  const locMatch = loc.match(/disneyplus\.com\/[a-z]{2}-([a-z]{2})/i);
+  if (locMatch) {
+    const region = locMatch[1].toUpperCase();
+    return `Disney+: 支持 ➔ 〖${flagEmoji(region)} ${region}〗🎉`;
+  }
+
+  if (res.status === 200 || res.status === 301 || res.status === 302) {
+    const bodyMatch = res.body.match(/region=([A-Z]{2})/i) || res.body.match(/"countryCode":"([A-Z]{2})"/i);
+    const region = bodyMatch ? bodyMatch[1].toUpperCase() : "US";
+    return `Disney+: 支持 ➔ 〖${flagEmoji(region)} ${region}〗🎉`;
   }
   return "Disney+: 未支持 🚫";
 }
 
-// 6. YouTube Premium 检测 (携带 CONSENT Cookie 绕过地区拦截)
+// 6. YouTube Premium 检测
 async function checkYouTube() {
   const res = await request({
     url: "https://www.youtube.com/premium",
-    headers: {
-      "Cookie": "CONSENT=YES+cb.20210328-17-p0.en+FX+111"
-    }
+    headers: { "Cookie": "CONSENT=YES+cb.20210328-17-p0.en+FX+111" }
   });
   if (res.status === 0) return "YouTube: 连接超时 ⚠️";
   if (res.status === 200 && !res.body.includes("Premium is not available in your country")) {
@@ -192,7 +189,7 @@ async function checkTikTok() {
   return "TikTok: 未支持 🚫";
 }
 
-// 8. Dazn 检测 (官方 startup API)
+// 8. Dazn 检测
 async function checkDazn() {
   const res = await request({
     url: "https://startup.core.indazn.com/misl/v5/Startup",
@@ -219,7 +216,6 @@ async function checkDazn() {
   return "Dazn: 未支持 🚫";
 }
 
-// 并发执行所有检测
 (async () => {
   const results = await Promise.all([
     checkGemini(),
